@@ -280,6 +280,7 @@ Unifies the workbench structural interactions currently embedded inside `wasm-c-
     - `toolchainCommands?: Set<string> | string[]` (commands intercepted and forwarded to host/main thread instead of running inside BusyBox—empty by default)
     - `onCommandDispatch?: (cmdName, args, ctx) => Promise<number | void> | number | void` (custom host/worker command hook)
     - `extraBuiltins?: Record<string, (args, ctx) => number | Promise<number>>` (custom in-shell builtins layered alongside `cd`, `pushd`, `popd`, `dirs`, `export`, etc.)
+- **Path-Aware Command Resolution**: Commands invoked via absolute or relative paths resolving to `/bin/<applet>` (when `<applet>` is in `binCommands`) route directly to BusyBox (in Tier 1, `wrapHostExecutables` pipelines, and `handleHostBuiltinRun` script/sub-command callbacks) rather than failing on 8-byte `\0asm` stub files as external user binaries. Likewise, paths resolving to `/usr/bin/<cmd>` (when `<cmd>` is in `toolchainCommands`) normalize to `<cmd>` before host dispatch.
 - Eliminates hardcoded C toolchain lists (`gcc`, `clang`, `make`, `sqlite3`) from `web-ide-core`; consumers pass `toolchainCommands` / `onCommandDispatch` in their thin wrapper worker (`src/workers/shell.worker.js`).
 
 ### 5.4 `createRuntimeWorkerHandler` (`src/wasi/runtime-worker.js`)

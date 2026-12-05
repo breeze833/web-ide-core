@@ -194,4 +194,99 @@ describe('Core backend-agnostic boundary & Optional WASI Adapters', () => {
     await shell.executeCommandLine('greet world');
     assert.ok(messages.some((m) => m.type === 'term_write' && m.data.includes('hi world')));
   });
+
+  it('resolves /usr/bin/<toolchain> and /bin/<applet> paths without falling back to external Wasm stubs', async () => {
+    const messages = [];
+    const dispatched = [];
+    const stub = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const shell = createShellWorkerHandler({
+      postMessage: (m) => messages.push(m),
+      binCommands: ['wc', 'clear', 'echo'],
+      toolchainCommands: ['custom-cc'],
+      onCommandDispatch: (payload) => {
+        dispatched.push(payload);
+        return 0;
+      },
+    });
+    const vfs = shell.getVfs();
+    vfs.mkdir('/bin', { recursive: true, allowReadOnly: true });
+    vfs.mkdir('/usr/bin', { recursive: true, allowReadOnly: true });
+    vfs.writeFile('/bin/wc', stub, { allowReadOnly: true });
+    vfs.writeFile('/bin/clear', stub, { allowReadOnly: true });
+    vfs.writeFile('/usr/bin/custom-cc', stub, { allowReadOnly: true });
+
+    // /usr/bin/<toolchain> normalizes to bare toolchain command
+    await shell.executeCommandLine('/usr/bin/custom-cc main.c -o out');
+    assert.equal(dispatched.length, 1);
+    assert.equal(dispatched[0].cmd, 'custom-cc');
+    assert.deepEqual(dispatched[0].args, ['main.c', '-o', 'out']);
+
+    // /bin/clear executes inline without dispatching to host external runner
+    const clearCode = await shell.executeCommandLine('/bin/clear');
+    assert.equal(clearCode, 0);
+    assert.equal(dispatched.length, 1);
+    assert.ok(messages.some((m) => m.type === 'term_write' && m.data.includes('\x1b[2J\x1b[H')));
+
+    // /bin/wc routes to BusyBox tier instead of external host binary dispatch
+    const wcCode = await shell.executeCommandLine('/bin/wc -l main.c');
+    assert.equal(dispatched.length, 1);
+    assert.equal(wcCode, 1); // busyboxModule not loaded in unit mock, confirms Tier 2 BusyBox path
+    assert.ok(messages.some((m) => m.type === 'term_write' && m.data.includes('busybox binary not initialized')));
+  });
+
+  it('executes /bin/<applet> directly, in pipelines, and inside shell scripts with real busybox.wasm', async () => {
+    const busyboxPath = new URL('../node_modules/busybox-wasi/bin/busybox.wasm', import.meta.url);
+    const busyboxBytes = fs.readFileSync(busyboxPath);
+    const busyboxModule = await WebAssembly.compile(busyboxBytes);
+    const stub = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+
+    let output = '';
+    const dispatched = [];
+    const shell = createShellWorkerHandler({
+      postMessage: (m) => {
+        if (m.type === 'term_write') output += m.data;
+      },
+      busyboxModule,
+      binCommands: ['wc', 'echo', 'sh', 'busybox'],
+      toolchainCommands: ['custom-cc'],
+      onCommandDispatch: (payload) => {
+        dispatched.push(payload);
+        return 0;
+      },
+    });
+
+    const vfs = shell.getVfs();
+    vfs.mkdir('/workspace', { recursive: true, allowReadOnly: true });
+    vfs.mkdir('/bin', { recursive: true, allowReadOnly: true });
+    vfs.mkdir('/usr/bin', { recursive: true, allowReadOnly: true });
+    vfs.writeFile('/bin/wc', stub, { allowReadOnly: true });
+    vfs.writeFile('/bin/echo', stub, { allowReadOnly: true });
+    vfs.writeFile('/bin/sh', stub, { allowReadOnly: true });
+    vfs.writeFile('/usr/bin/custom-cc', stub, { allowReadOnly: true });
+    vfs.writeFile('/workspace/note.txt', 'alpha\nbeta\ngamma\n');
+    vfs.writeFile('/workspace/run.sh', '#!/bin/sh\n/bin/wc -l note.txt\n/usr/bin/custom-cc -v\n');
+
+    // 1. Direct absolute path /bin/wc
+    output = '';
+    const code1 = await shell.executeCommandLine('/bin/wc -l note.txt');
+    assert.equal(code1, 0);
+    assert.match(output, /\b3\b/);
+    assert.equal(dispatched.length, 0);
+
+    // 2. Pipeline echo hello | /bin/wc -c
+    output = '';
+    const code2 = await shell.executeCommandLine('echo hello | /bin/wc -c');
+    assert.equal(code2, 0);
+    assert.match(output, /\b6\b/);
+    assert.equal(dispatched.length, 0);
+
+    // 3. Inside a shell script calling both /bin/wc and /usr/bin/custom-cc
+    output = '';
+    const code3 = await shell.executeCommandLine('./run.sh');
+    assert.equal(code3, 0);
+    assert.match(output, /\b3\b/);
+    assert.equal(dispatched.length, 1);
+    assert.equal(dispatched[0].cmd, 'custom-cc');
+    assert.deepEqual(dispatched[0].args, ['-v']);
+  });
 });

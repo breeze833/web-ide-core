@@ -252,6 +252,67 @@ export function createShellWorkerHandler(options = {}) {
     return normalizePath(target);
   }
 
+  function resolveBinApplet(cmdPath, currentCwd = cwd) {
+    if (!cmdPath) return null;
+    if (cmdPath.startsWith('/') || cmdPath.startsWith('./') || cmdPath.startsWith('../')) {
+      const norm = resolvePath(cmdPath, currentCwd);
+      if (norm.startsWith('/bin/') && norm.indexOf('/', 5) === -1) {
+        const name = norm.slice(5);
+        if (binCommandsSet.has(name)) return name;
+      }
+    }
+    return null;
+  }
+
+  function resolveHostCommand(cmdPath, currentCwd = cwd) {
+    if (!cmdPath) return null;
+    if (hostCommandsSet.has(cmdPath)) return cmdPath;
+    if (cmdPath.startsWith('/') || cmdPath.startsWith('./') || cmdPath.startsWith('../')) {
+      const norm = resolvePath(cmdPath, currentCwd);
+      if (norm.startsWith('/usr/bin/') && norm.indexOf('/', 9) === -1) {
+        const name = norm.slice(9);
+        if (hostCommandsSet.has(name)) return name;
+      }
+    }
+    return null;
+  }
+
+  function runBusyboxApplet(appletName, args, runCwd, runEnviron) {
+    if (!busyboxModule) {
+      write(`${appletName}: busybox binary not initialized\r\n`);
+      return 1;
+    }
+    const effectiveCwd = runCwd || cwd;
+    const wasiHost = createShellWasiHost({
+      vfs,
+      cwd: effectiveCwd,
+      argv: ['busybox', 'sh', '-c', 'cd "$1" || exit 1; shift; "$@"', 'sh', effectiveCwd, appletName, ...args],
+      environ: runEnviron,
+      stdin: readStdin,
+      stdout: (str) => write(str),
+      stderr: (str) => write(str),
+      rows: termRows,
+      cols: termCols,
+      hostBuiltinLookup: (name) => isHostBuiltin(name),
+      hostBuiltinRun: (params) => handleHostBuiltinRun(params, runEnviron),
+    });
+
+    const imports = wasiHost.createImportObject();
+    const instance = new WebAssembly.Instance(busyboxModule, imports);
+    wasiHost.getMemory = () => instance.exports.memory;
+
+    try {
+      instance.exports._start();
+      return 0;
+    } catch (err) {
+      if (err instanceof ProcExit) {
+        return err.code;
+      }
+      writeln(`\x1b[31mShell error: ${err.message || String(err)}\x1b[0m`);
+      return 1;
+    }
+  }
+
   function getWorkspaceSnapshot() {
     const fileMap = new Map();
     const dirSet = new Set();
@@ -478,12 +539,14 @@ export function createShellWorkerHandler(options = {}) {
       args = args.slice(1);
     }
 
-    if (cmd === 'clear') {
+    const effectiveCwd = runCwd || cwd;
+    const binApplet = resolveBinApplet(cmd, effectiveCwd);
+    if (cmd === 'clear' || binApplet === 'clear') {
       write('\x1b[2J\x1b[H');
       return 0;
     }
 
-    const runEnviron = { ...(defaultEnviron || shellEnviron), PWD: runCwd || cwd };
+    const runEnviron = { ...(defaultEnviron || shellEnviron), PWD: effectiveCwd };
     if (Array.isArray(envp)) {
       for (const entry of envp) {
         if (typeof entry === 'string') {
@@ -497,8 +560,12 @@ export function createShellWorkerHandler(options = {}) {
       Object.assign(runEnviron, envp);
     }
 
+    if (binApplet) {
+      return runBusyboxApplet(binApplet, args, effectiveCwd, runEnviron);
+    }
+
     if (Object.prototype.hasOwnProperty.call(extraBuiltins, cmd)) {
-      const res = extraBuiltins[cmd](args, { vfs, cwd: runCwd || cwd, environ: runEnviron, write, writeln });
+      const res = extraBuiltins[cmd](args, { vfs, cwd: effectiveCwd, environ: runEnviron, write, writeln });
       return typeof res === 'number' ? res : 0;
     }
 
@@ -515,19 +582,39 @@ export function createShellWorkerHandler(options = {}) {
         targetCmd = targetArgs[0];
         targetArgs = targetArgs.slice(1);
       }
-      const code = execHostCommandSync({
-        cmd: targetCmd,
-        args: targetArgs,
-        cwd: runCwd || cwd,
-        environ: runEnviron,
-      });
+      const targetBinApplet = resolveBinApplet(targetCmd, effectiveCwd);
+      let code;
+      if (targetBinApplet === 'clear') {
+        write('\x1b[2J\x1b[H');
+        code = 0;
+      } else if (targetBinApplet) {
+        code = runBusyboxApplet(targetBinApplet, targetArgs, effectiveCwd, runEnviron);
+      } else {
+        const targetHostCmd = resolveHostCommand(targetCmd, effectiveCwd);
+        code = execHostCommandSync({
+          cmd: targetHostCmd || targetCmd,
+          args: targetArgs,
+          cwd: effectiveCwd,
+          environ: runEnviron,
+        });
+      }
       const elapsed = ((performance.now() - timeStart) / 1000).toFixed(3);
       write(`\r\nreal\t0m${elapsed}s\r\nuser\t0m${elapsed}s\r\nsys\t0m0.000s\r\n`);
       return code;
     }
 
+    const hostCmd = resolveHostCommand(cmd, effectiveCwd);
+    if (hostCmd) {
+      return execHostCommandSync({
+        cmd: hostCmd,
+        args,
+        cwd: effectiveCwd,
+        environ: runEnviron,
+      });
+    }
+
     if (cmd.startsWith('./') || cmd.startsWith('/')) {
-      const targetPath = resolvePath(cmd, runCwd || cwd);
+      const targetPath = resolvePath(cmd, effectiveCwd);
       if (!vfs.exists(targetPath)) {
         write(`${cmd}: not found\r\n`);
         return 127;
@@ -537,13 +624,30 @@ export function createShellWorkerHandler(options = {}) {
     return execHostCommandSync({
       cmd,
       args,
-      cwd: runCwd || cwd,
+      cwd: effectiveCwd,
       environ: runEnviron,
     });
   }
 
   async function runScriptFile(scriptPath, args, environ, isTimed, beforeMap) {
     const t0 = performance.now();
+    let origBytes = null;
+    let origMtime = null;
+    let swapped = false;
+    try {
+      const rawText = vfs.readFile(scriptPath, true);
+      if (typeof rawText === 'string') {
+        const wrappedText = wrapHostExecutables(rawText);
+        if (wrappedText !== rawText) {
+          origBytes = vfs.readFile(scriptPath, false);
+          const stat = typeof vfs.stat === 'function' ? vfs.stat(scriptPath) : null;
+          origMtime = stat ? stat.mtime : Date.now();
+          vfs.writeFile(scriptPath, wrappedText, origMtime, true);
+          swapped = true;
+        }
+      }
+    } catch (_) {}
+
     const wasiHost = createShellWasiHost({
       vfs,
       cwd,
@@ -572,6 +676,12 @@ export function createShellWorkerHandler(options = {}) {
         writeln(`\x1b[31mScript error: ${err.message || String(err)}\x1b[0m`);
         exitCode = 1;
       }
+    } finally {
+      if (swapped && origBytes !== null) {
+        try {
+          vfs.writeFile(scriptPath, origBytes, origMtime, true);
+        } catch (_) {}
+      }
     }
 
     if (isTimed) {
@@ -597,7 +707,15 @@ export function createShellWorkerHandler(options = {}) {
           pending.shift();
         }
       } else {
-        const wrappedLine = line.replace(/(^|[;&|\n]\s*|\btime\s+)(\.{1,2}\/[^\s;&|<>]+|\/[^\s;&|<>]+)/g, (match, prefix, target) => {
+        const wrappedLine = line.replace(/(^\s*|[;&|\n]\s*|\btime\s+)(\.{1,2}\/[^\s;&|<>]+|\/[^\s;&|<>]+)/g, (match, prefix, target) => {
+          const binApplet = resolveBinApplet(target);
+          if (binApplet) {
+            return `${prefix}${binApplet}`;
+          }
+          const hostCmd = resolveHostCommand(target);
+          if (hostCmd) {
+            return `${prefix}__host_exec ${hostCmd}`;
+          }
           const resolved = resolvePath(target);
           if (vfs.exists(resolved)) {
             const bytes = vfs.readFile(resolved, false);
@@ -692,7 +810,10 @@ export function createShellWorkerHandler(options = {}) {
         PWD: cwd,
       };
 
-      if (cmd === 'clear') {
+      const binApplet = resolveBinApplet(cmd);
+      const hostCmd = resolveHostCommand(cmd);
+
+      if (cmd === 'clear' || binApplet === 'clear') {
         write('\x1b[2J\x1b[H');
         return 0;
       }
@@ -703,10 +824,10 @@ export function createShellWorkerHandler(options = {}) {
         return typeof res === 'number' ? res : 0;
       }
 
-      if (hostCommandsSet.has(cmd)) {
+      if (hostCmd) {
         const t0 = performance.now();
         const code = execHostCommandSync({
-          cmd,
+          cmd: hostCmd,
           args,
           cwd,
           environ: effectiveEnviron,
@@ -719,7 +840,7 @@ export function createShellWorkerHandler(options = {}) {
         return code;
       }
 
-      if ((cmd === 'sh' || cmd === 'ash') && args.length > 0 && !args[0].startsWith('-')) {
+      if ((cmd === 'sh' || cmd === 'ash' || binApplet === 'sh' || binApplet === 'ash') && args.length > 0 && !args[0].startsWith('-')) {
         const scriptPath = resolvePath(args[0]);
         if (vfs.exists(scriptPath)) {
           if (!busyboxModule) {
@@ -730,7 +851,7 @@ export function createShellWorkerHandler(options = {}) {
         }
       }
 
-      if (cmd.startsWith('./') || cmd.startsWith('/') || cmd.startsWith('../')) {
+      if (!binApplet && (cmd.startsWith('./') || cmd.startsWith('/') || cmd.startsWith('../'))) {
         const targetPath = resolvePath(cmd);
         if (!vfs.exists(targetPath)) {
           writeln(`${cmd}: not found`);
@@ -765,7 +886,7 @@ export function createShellWorkerHandler(options = {}) {
         }
       }
 
-      if (!binCommandsSet.has(cmd) && !DEFAULT_SHELL_BUILTINS.has(cmd)) {
+      if (!binApplet && !binCommandsSet.has(cmd) && !DEFAULT_SHELL_BUILTINS.has(cmd)) {
         const workspaceCandidate = resolvePath(cmd);
         if (vfs.exists(workspaceCandidate)) {
           const bytes = vfs.readFile(workspaceCandidate, false);

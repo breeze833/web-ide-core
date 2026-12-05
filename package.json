@@ -1,6 +1,6 @@
 {
   "name": "web-ide-core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Backend-agnostic browser IDE workbench core with Monaco editor, xterm.js terminal, workspace persistence, and optional WASI runtime adapters",
   "type": "module",
   "license": "MIT",
