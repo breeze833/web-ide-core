@@ -1,6 +1,6 @@
 {
   "name": "web-ide-core",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Backend-agnostic browser IDE workbench core with Monaco editor, xterm.js terminal, workspace persistence, and optional WASI runtime adapters",
   "type": "module",
   "license": "MIT",
@@ -45,7 +45,7 @@
     "ansi-line-editor": "https://github.com/breeze833/ansi-line-editor/releases/download/latest/ansi-line-editor-0.1.0.tgz",
     "busybox-wasi": "https://github.com/breeze833/busybox-wasi/releases/download/v1.38.0-build1/busybox-wasi-1.38.0-build1.tgz",
     "canvas-wasi": "https://github.com/breeze833/canvas-wasi/releases/download/v0.1.4/canvas-wasi-0.1.4.tgz",
-    "stdin-wasi": "https://github.com/breeze833/stdin-wasi/releases/download/v0.1.0/stdin-wasi-0.1.0.tgz",
+    "stdin-wasi": "https://github.com/breeze833/stdin-wasi/releases/download/v0.1.2/stdin-wasi-0.1.2.tgz",
     "vfs-wasi": "https://github.com/breeze833/vfs-wasi/releases/download/v0.2.0/vfs-wasi-0.2.0.tgz",
     "wasi-host": "https://github.com/breeze833/wasi-host/releases/download/v0.1.1/wasi-host-0.1.1.tgz"
   },
@@ -56,7 +56,7 @@
     "ansi-line-editor": "*",
     "busybox-wasi": ">=1.38.0-build1",
     "canvas-wasi": "*",
-    "stdin-wasi": "*",
+    "stdin-wasi": ">=0.1.2",
     "vfs-wasi": ">=0.2.0",
     "wasi-host": ">=0.1.1"
   },

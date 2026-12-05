@@ -80,7 +80,7 @@ web-ide-core/
 
 ### 3.2 `package.json` Subpath Exports & Dependencies
 
-- **Package**: `"name": "web-ide-core"`, `"version": "0.1.0"`, `"type": "module"`, `"license": "MIT"`.
+- **Package**: `"name": "web-ide-core"`, `"version": "0.1.2"`, `"type": "module"`, `"license": "MIT"`.
 - **Exports**:
   - `.` -> `./src/index.js`
   - `./editor` -> `./src/editor/editor.js`
@@ -111,7 +111,7 @@ web-ide-core/
   - `ansi-line-editor`: `*` (`optional: true`)
   - `busybox-wasi`: `>=1.38.0-build1` (`optional: true`)
   - `canvas-wasi`: `*` (`optional: true`)
-  - `stdin-wasi`: `*` (`optional: true`)
+  - `stdin-wasi`: `>=0.1.2` (`optional: true`)
   - `vfs-wasi`: `>=0.2.0` (`optional: true`)
   - `wasi-host`: `>=0.1.1` (`optional: true`)
 

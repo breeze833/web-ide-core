@@ -288,5 +288,18 @@ describe('Core backend-agnostic boundary & Optional WASI Adapters', () => {
     assert.equal(dispatched.length, 1);
     assert.equal(dispatched[0].cmd, 'custom-cc');
     assert.deepEqual(dispatched[0].args, ['-v']);
+
+    // 4. Bare /bin/wc and wc reading from stdin via stdin-wasi + WasiHost (no file args)
+    output = '';
+    const code4 = await shell.executeCommandLine('/bin/wc');
+    assert.equal(code4, 0);
+    assert.equal(output.includes('WebAssembly memory is not accessible'), false);
+    assert.match(output, /\b0\s+0\s+0\b/);
+
+    output = '';
+    const code5 = await shell.executeCommandLine('wc');
+    assert.equal(code5, 0);
+    assert.equal(output.includes('WebAssembly memory is not accessible'), false);
+    assert.match(output, /\b0\s+0\s+0\b/);
   });
 });

@@ -32,7 +32,7 @@ Install directly from GitHub Releases in `package.json`:
 ```json
 {
   "dependencies": {
-    "web-ide-core": "https://github.com/breeze833/web-ide-core/releases/download/latest/web-ide-core-0.1.0.tgz"
+    "web-ide-core": "https://github.com/breeze833/web-ide-core/releases/download/latest/web-ide-core-0.1.2.tgz"
   }
 }
 ```
